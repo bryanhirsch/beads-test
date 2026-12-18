@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "proxied-server",
+  "dolt_database": "beads_test",
+  "project_id": "fe023d75-49d4-411a-a37d-c78ade1581f1"
+}
