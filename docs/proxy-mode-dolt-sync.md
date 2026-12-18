@@ -52,6 +52,43 @@ bd sql "SELECT (SELECT hash FROM dolt_branches WHERE name='main')
              = (SELECT hash FROM dolt_remote_branches WHERE name='remotes/origin/main') AS in_sync"
 ```
 
+## Setting up a new clone
+
+`bd bootstrap` on a fresh `git clone` does **not** pull the beads database from GitHub in
+proxied-server mode. It writes `sync.remote` to `.beads/config.yaml` but then creates a new, empty
+database with unrelated history and no Dolt remote, so `DOLT_PULL` cannot merge with GitHub.
+`bd init --remote <url> --reinit-local` (even with `--destroy-token`) refuses because `.beads/dolt`
+already exists.
+
+Working procedure: let bootstrap create the proxy scaffolding, then replace the empty database with a
+Dolt clone while the proxy is stopped.
+
+```bash
+git clone git@github.com:bryanhirsch/beads-test.git beads-test2
+cd beads-test2
+bd bootstrap                      # creates proxy scaffolding (and an empty DB)
+bd dolt stop
+cd .beads/dolt
+rm -rf beads_test                 # the empty DB bootstrap created; name = dolt_database in .beads/metadata.json
+dolt clone git+ssh://git@github.com/bryanhirsch/beads-test.git beads_test
+cd ../..
+bd list                           # proxy restarts on demand
+```
+
+Verify the clone shares history with GitHub and has the remote:
+
+```bash
+bd sql "SELECT message FROM dolt_log LIMIT 3"   # should match the other clone
+bd sql "SELECT name, url FROM dolt_remotes"     # origin -> git+ssh://...
+```
+
+Side effects to expect: bootstrap leaves an uncommitted `sync.remote` change in `.beads/config.yaml`
+and an empty `.beads/embeddeddolt/` directory; both are harmless.
+
+Tested: an issue created and pushed from `beads-test` appeared in `beads-test2` after
+`CALL DOLT_PULL('origin','main')`; deleting it in `beads-test2`, pushing, and pulling back into
+`beads-test` left both clones and GitHub in sync.
+
 ## Round-trip test
 
 | Step | Result |
