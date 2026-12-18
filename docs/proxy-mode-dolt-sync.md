@@ -13,6 +13,20 @@ Findings from testing on 2026-12-18 with bd 1.3.4 / 1.4.0, Dolt 2.7.9, and this 
   succeeded.
 - A second local clone in embedded mode is **not** needed. It would only add a second database to keep in sync.
 
+## Recommended aliases
+
+Add to `~/.zshrc` (or `~/.bashrc`). They are shell functions rather than `alias` so the nested
+quotes stay readable.
+
+```bash
+# Dolt sync with the git remote; works in proxied-server mode, where bd sync / bd dolt push are blocked
+bd-pull() { bd sql "CALL DOLT_PULL('origin','main')"; }
+bd-push() { bd sql "CALL DOLT_PUSH('origin','main')"; }
+```
+
+Run them from anywhere inside the repo. Check the `conflicts` column of `bd-pull`'s output: non-zero
+means the merge needs manual resolution (see Caveats).
+
 ## How it works with GitHub
 
 GitHub runs no SQL. Dolt's `git+ssh://` remotes store the database as ordinary git objects under
@@ -194,4 +208,4 @@ Options:
 ## Follow-ups
 
 - Ask upstream (gastownhall/beads) for `bd sync` support in proxied-server mode.
-- Optionally add shell aliases for the two sync commands.
+- ~~Add shell aliases for the two sync commands~~ (done: see Recommended aliases).
