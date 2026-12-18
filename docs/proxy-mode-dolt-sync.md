@@ -75,6 +75,45 @@ bd sql "SELECT (SELECT hash FROM dolt_branches WHERE name='main')
   for over 6 minutes and never completed. The clone was lost before it could be diagnosed. Later pushes
   took 5–22s.
 
+## External server vs. GitHub remote
+
+The DoltHub post [Introducing Proxied-Server Mode in Beads](https://www.dolthub.com/blog/2026-07-22-introducing-beads-proxied-server-mode/)
+(2026-07-22) shows sharing beads in proxied-server mode with the `--proxied-server-external-*` flags:
+
+```bash
+export BEADS_PROXIED_SERVER_EXTERNAL_PASSWORD=...
+bd init --proxied-server \
+  --proxied-server-external-host <host>.dbs.hosted.doltdb.com \
+  --proxied-server-external-port 3306 \
+  --proxied-server-external-user root \
+  --database beads_1 \
+  --proxied-server-external-tls
+```
+
+This is **not** a remote. The proxy connects to a live Dolt SQL server, and the database lives there.
+It cannot point at GitHub, because GitHub only stores git objects and does not run a MySQL-protocol server.
+
+| | External server (blog) | GitHub remote (this doc) |
+|---|---|---|
+| Where the database lives | One live Dolt `sql-server` (e.g. Hosted Dolt) | A full copy on each machine; GitHub stores git objects |
+| How machines share | Every `bd` command reads and writes the shared DB live | Each copy pushes and pulls through `refs/dolt/data` |
+| Needs | Always-on server reachable on port 3306; credentials; online | Any git host with SSH access; works offline |
+| Conflicts | None (single database) | Possible on pull; resolve by hand |
+| Supported by bd in proxied mode | Yes (documented) | No: `bd sync`/`bd dolt push` are blocked; `bd sql` workaround only |
+
+The post does not mention remotes, push/pull, `bd sync` or GitHub. It notes that proxied-server mode
+"does not support everything that the other server modes do, some of this is by design", and that
+missing features can be requested via a beads issue.
+
+Options:
+
+1. **Hosted Dolt / external server**: live sharing across machines and agents with no sync step.
+   The server can also back itself up to GitHub through its own Dolt remote.
+2. **Self-hosted `dolt sql-server`** reachable from your machines (e.g. over Tailscale), using the same
+   external-host flags.
+3. **GitHub remote via `bd sql`** (this doc): no hosting and works offline, but unsupported and manual.
+   Fits a single user on one or two machines.
+
 ## Follow-ups
 
 - Ask upstream (gastownhall/beads) for `bd sync` support in proxied-server mode.
