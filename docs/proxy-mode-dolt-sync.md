@@ -54,40 +54,80 @@ bd sql "SELECT (SELECT hash FROM dolt_branches WHERE name='main')
 
 ## Setting up a new clone
 
-`bd bootstrap` on a fresh `git clone` does **not** pull the beads database from GitHub in
-proxied-server mode. It writes `sync.remote` to `.beads/config.yaml` but then creates a new, empty
-database with unrelated history and no Dolt remote, so `DOLT_PULL` cannot merge with GitHub.
-`bd init --remote <url> --reinit-local` (even with `--destroy-token`) refuses because `.beads/dolt`
-already exists.
+### Procedure
 
-Working procedure: let bootstrap create the proxy scaffolding, then replace the empty database with a
-Dolt clone while the proxy is stopped.
+Do **not** run `bd bootstrap` first (see below). Clone the Dolt database into the proxy's data
+directory *before* any `bd` command runs, and let the proxy build its scaffolding around it.
 
 ```bash
+# 1. Clone the git repo. This brings .beads/metadata.json (dolt_mode: proxied-server,
+#    dolt_database: beads_test) and config.yaml, but no database: .beads/dolt is gitignored.
 git clone git@github.com:bryanhirsch/beads-test.git beads-test2
 cd beads-test2
-bd bootstrap                      # creates proxy scaffolding (and an empty DB)
-bd dolt stop
-cd .beads/dolt
-rm -rf beads_test                 # the empty DB bootstrap created; name = dolt_database in .beads/metadata.json
-dolt clone git+ssh://git@github.com/bryanhirsch/beads-test.git beads_test
-cd ../..
-bd list                           # proxy restarts on demand
+
+# 2. Create the proxy's data root. In proxied-server mode the proxy serves every database
+#    directory under .beads/dolt/ (override with --proxied-server-root-path).
+#    chmod 700 silences bd's warning that .beads should not be group/world readable.
+mkdir -p .beads/dolt
+chmod 700 .beads
+
+# 3. Clone the Dolt data from GitHub (refs/dolt/data) into .beads/dolt/<dolt_database>.
+#    The directory name must match "dolt_database" in .beads/metadata.json.
+#    dolt clone also sets up the "origin" Dolt remote used by DOLT_PULL / DOLT_PUSH.
+(cd .beads/dolt && dolt clone git+ssh://git@github.com/bryanhirsch/beads-test.git beads_test)
+
+# 4. Run any bd command. The proxy starts on demand, generates its config, pid and lock files
+#    in .beads/dolt, and serves the cloned database. No 'bd dolt stop' is needed because no
+#    server was running before this point.
+bd list
+
+# 5. Verify: history should match the other clone, and origin should point at GitHub.
+bd sql "SELECT message FROM dolt_log LIMIT 3"
+bd sql "SELECT name, url FROM dolt_remotes"
+bd sql "CALL DOLT_PULL('origin','main')"   # expect "Everything up-to-date"
 ```
 
-Verify the clone shares history with GitHub and has the remote:
+Tested from a fresh `git clone` on 2026-12-18 (bd 1.3.4, Dolt 2.7.9): history matched, the pull
+reported "Everything up-to-date", and `git status` stayed clean.
+
+### Why not `bd bootstrap`
+
+`bd bootstrap --help` says it clones from `sync.remote` or from git origin's `refs/dolt/data`, and its
+dry run plans exactly that (`Bootstrap plan: clone from remote`). In proxied-server mode on bd 1.3.4
+it goes wrong:
+
+1. It clones the data correctly, but into **`.beads/embeddeddolt/beads_test`**, the embedded-mode
+   location, ignoring `dolt_mode: proxied-server` in `metadata.json`.
+2. It then warns: `post-clone store init failed (wisp tables may be missing): this command has no
+   proxied-server route; bd will not open a proxied-server workspace as a direct store`.
+3. It writes `sync.remote` into `.beads/config.yaml`, leaving an uncommitted change.
+4. The next `bd` command uses proxied-server mode, finds nothing under `.beads/dolt`, and creates a
+   **new, empty database** with unrelated history and no remote. That database cannot merge with
+   GitHub.
+
+`bd init --remote <url> --reinit-local` (even with `--destroy-token`) refuses once `.beads/dolt`
+exists. No matching upstream issue was found.
+
+### Recovering a clone that already ran `bd bootstrap`
 
 ```bash
-bd sql "SELECT message FROM dolt_log LIMIT 3"   # should match the other clone
-bd sql "SELECT name, url FROM dolt_remotes"     # origin -> git+ssh://...
+# Stop the proxy first. The bd command after bootstrap started a proxy plus a child
+# dolt sql-server that holds the empty database open. Deleting or replacing a database
+# directory under a running server can corrupt it or leave the server serving stale state.
+bd dolt stop
+
+# Replace the empty database with a clone from GitHub.
+cd .beads/dolt
+rm -rf beads_test
+dolt clone git+ssh://git@github.com/bryanhirsch/beads-test.git beads_test
+cd ../..
+
+# Remove bootstrap's leftovers: the misplaced embedded-mode clone and the config change.
+rm -rf .beads/embeddeddolt
+git checkout -- .beads/config.yaml
+
+bd list   # proxy restarts on demand
 ```
-
-Side effects to expect: bootstrap leaves an uncommitted `sync.remote` change in `.beads/config.yaml`
-and an empty `.beads/embeddeddolt/` directory; both are harmless.
-
-Tested: an issue created and pushed from `beads-test` appeared in `beads-test2` after
-`CALL DOLT_PULL('origin','main')`; deleting it in `beads-test2`, pushing, and pulling back into
-`beads-test` left both clones and GitHub in sync.
 
 ## Round-trip test
 
