@@ -1,0 +1,81 @@
+# Syncing beads with GitHub in proxied-server mode
+
+Findings from testing on 2026-12-18 with bd 1.3.4 / 1.4.0, Dolt 2.7.9, and this repo
+(`git@github.com:bryanhirsch/beads-test.git`) as the Dolt remote.
+
+## Summary
+
+- In proxied-server mode, `bd sync`, `bd dolt push` and `bd dolt remote list` all refuse with
+  `... is not supported in proxied-server mode`.
+- The proxy still fronts a normal `dolt sql-server`, so Dolt's own stored procedures work through
+  `bd sql`. Push, fetch, pull, diffs and time-travel queries against the remote all work.
+- A full round trip (push from proxy → edit and push from a separate clone → pull back into proxy)
+  succeeded.
+- A second local clone in embedded mode is **not** needed. It would only add a second database to keep in sync.
+
+## How it works with GitHub
+
+GitHub runs no SQL. Dolt's `git+ssh://` remotes store the database as ordinary git objects under
+dedicated refs:
+
+| Ref | Purpose |
+|---|---|
+| `refs/dolt/data` | Dolt chunk/commit data |
+| `refs/heads/__dolt_remote_info__` | Dolt remote metadata (shows up as a branch in the GitHub UI; do not delete) |
+
+Push and fetch are plain git transfers over SSH. Every query runs locally against the fetched copy,
+so `origin/main` reflects the last fetch, not live remote state.
+
+Prerequisite: the git repo on GitHub must have at least one branch. Before `main` was pushed, a fetch
+failed with `git remote has no branches ... initialize the repository with an initial branch/commit first`.
+
+## Commands
+
+The `origin` Dolt remote (`git+ssh://git@github.com/bryanhirsch/beads-test.git`) was already present
+in the proxied database after `bd init` and a consented `bd dolt push --yes` attempt.
+
+```bash
+# Sync
+bd sql "CALL DOLT_PULL('origin','main')"   # branch is required; DOLT_PULL('origin') errors
+bd sql "CALL DOLT_PUSH('origin','main')"
+
+# Inspect the remote (after a fetch)
+bd sql "CALL DOLT_FETCH('origin')"
+bd sql "SELECT name, url FROM dolt_remotes"
+bd sql "SELECT name, hash FROM dolt_remote_branches"
+bd sql "SELECT id, title FROM issues AS OF 'origin/main'"
+bd sql "SELECT * FROM dolt_diff('main','origin/main','issues')"
+bd sql "SELECT message FROM dolt_log('origin/main') LIMIT 5"
+
+# Check local and remote heads match
+bd sql "SELECT (SELECT hash FROM dolt_branches WHERE name='main')
+             = (SELECT hash FROM dolt_remote_branches WHERE name='remotes/origin/main') AS in_sync"
+```
+
+## Round-trip test
+
+| Step | Result |
+|---|---|
+| Create issue, `CALL DOLT_PUSH('origin','main')` from proxy | Pushed |
+| `dolt clone git+ssh://...` into a separate directory | 5s |
+| Edit issue title, `dolt commit`, `dolt push origin main` from the clone | 22s, `main -> main` |
+| `CALL DOLT_PULL('origin','main')` in proxy | 5s, `fast_forward=1, conflicts=0, merge successful` |
+| `bd show` / `bd ready` | Showed the remotely edited title |
+| Delete test issue, push, fetch, compare heads | `in_sync=1`, 0 issues on remote |
+
+## Caveats
+
+- **Not what `bd sync` does.** Raw `DOLT_PULL`/`DOLT_PUSH` skip `bd sync`'s conflict check, its
+  recompute of the denormalized `is_blocked` flag, and its bounded retry on push races. After a pull
+  that brings in dependency changes, `bd ready` may be stale.
+- **Conflicts:** check the `conflicts` column returned by `DOLT_PULL`; non-zero means manual resolution.
+- **Possibly intentional block.** Proxied-server mode is experimental and bd disables remotes there
+  on purpose. The reason is unknown. Check upstream before relying on this for shared or Gas City workspaces.
+- **One unexplained hang.** An early `dolt push` from a separate CLI clone showed a progress spinner
+  for over 6 minutes and never completed. The clone was lost before it could be diagnosed. Later pushes
+  took 5–22s.
+
+## Follow-ups
+
+- Ask upstream (gastownhall/beads) for `bd sync` support in proxied-server mode.
+- Optionally add shell aliases for the two sync commands.
